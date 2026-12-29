@@ -5,13 +5,43 @@
 
 
 %%{ // C segment
-#include <vector>
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdint>
+#include <utility>
+#include <vector>
 
 #include "zeek/SmithWaterman.h"
 
 using namespace std;
+
+static unsigned int levenshtein_single_row(const u_char* b1, size_t n, const u_char* b2, size_t m)
+	{
+	std::vector<unsigned int> row(m + 1);
+	for ( size_t j = 0; j <= m; ++j )
+		row[j] = static_cast<unsigned int>(j);
+
+	for ( size_t i = 0; i < n; ++i )
+		{
+		unsigned int prev_diag = row[0];
+		unsigned int left = static_cast<unsigned int>(i + 1);
+		row[0] = left;
+		const u_char c1 = b1[i];
+
+		for ( size_t j = 0; j < m; ++j )
+			{
+			unsigned int above = row[j + 1];
+			unsigned int sub_cost = prev_diag + (c1 == b2[j] ? 0u : 1u);
+			unsigned int del_ins = std::min(above, left) + 1u;
+			left = std::min(sub_cost, del_ins);
+			row[j + 1] = left;
+			prev_diag = above;
+			}
+		}
+
+	return row[m];
+	}
 %%}
 
 ## Calculates the Levenshtein distance between the two strings. See `Wikipedia
@@ -25,33 +55,128 @@ using namespace std;
 ##
 function levenshtein_distance%(s1: string, s2: string%): count
 	%{
-	unsigned int n = s1->Len();
-	unsigned int m = s2->Len();
+	const u_char* b1 = s1->Bytes();
+	const u_char* b2 = s2->Bytes();
+	auto n = static_cast<size_t>(s1->Len());
+	auto m = static_cast<size_t>(s2->Len());
 
-	if ( ! n )
-		return m;
-
-	if ( ! m )
-		return n;
-
-	vector<vector<unsigned int> > d(n + 1, vector<unsigned int>(m + 1));
-
-	d[0][0] = 0;
-
-	for ( unsigned int i = 1; i <= n; ++i )
-		d[i][0] = i;
-
-	for ( unsigned int i = 1; i <= m; ++i )
-		d[0][i] = i;
-
-	for ( unsigned int i = 1; i <= n; ++i )
+	while ( n > 0 && m > 0 && *b1 == *b2 )
 		{
-		for ( unsigned int j = 1; j <= m; ++j )
-			d[i][j] = std::min({d[i-1][j] + 1, d[i][j-1] + 1,
-				                d[i-1][j-1] + (s1->Bytes()[i-1] == s2->Bytes()[j-1] ? 0 : 1)});
+		++b1;
+		++b2;
+		--n;
+		--m;
 		}
 
-	return d[n][m];
+	while ( n > 0 && m > 0 && b1[n - 1] == b2[m - 1] )
+		{
+		--n;
+		--m;
+		}
+
+	if ( n == 0 )
+		return m;
+
+	if ( m == 0 )
+		return n;
+
+	if ( n < m )
+		{
+		std::swap(b1, b2);
+		std::swap(n, m);
+		}
+
+	// Myers (1999) bit-parallel edit distance for m <= 64 (zero heap allocations).
+	if ( m <= 64 )
+		{
+		std::array<uint64_t, 256> peq{};
+		for ( size_t j = 0; j < m; ++j )
+			peq[b2[j]] |= uint64_t{1} << j;
+
+		uint64_t pv = ~uint64_t{0};
+		uint64_t mv = 0;
+		unsigned int score = static_cast<unsigned int>(m);
+		const uint64_t high_bit = uint64_t{1} << (m - 1);
+
+		for ( size_t i = 0; i < n; ++i )
+			{
+			uint64_t eq = peq[b1[i]];
+			uint64_t xv = eq | mv;
+			uint64_t xh = (((eq & pv) + pv) ^ pv) | eq;
+			uint64_t ph = mv | ~(xh | pv);
+			uint64_t mh = pv & xh;
+
+			if ( ph & high_bit )
+				++score;
+			else if ( mh & high_bit )
+				--score;
+
+			ph = (ph << 1) | uint64_t{1};
+			mh <<= 1;
+			pv = mh | ~(xv | ph);
+			mv = ph & xv;
+			}
+
+		return score;
+		}
+
+	// Multi-word Myers bit-parallel edit distance for 64 < m <= 4096 (<= 128 KiB pattern table).
+	constexpr size_t MYERS_MULTI_MAX_M = 4096;
+	if ( m <= MYERS_MULTI_MAX_M )
+		{
+		const size_t num_blocks = (m + 63) / 64;
+		std::vector<uint64_t> peq(256 * num_blocks, 0);
+		for ( size_t j = 0; j < m; ++j )
+			peq[static_cast<size_t>(b2[j]) * num_blocks + (j >> 6)] |= uint64_t{1} << (j & 63);
+
+		std::vector<uint64_t> pv(num_blocks, ~uint64_t{0});
+		std::vector<uint64_t> mv(num_blocks, 0);
+		const uint64_t last_mask = uint64_t{1} << ((m - 1) & 63);
+		unsigned int score = static_cast<unsigned int>(m);
+
+		for ( size_t i = 0; i < n; ++i )
+			{
+			const uint64_t* eq_row = &peq[static_cast<size_t>(b1[i]) * num_blocks];
+			uint64_t ph_in = 1;
+			uint64_t mh_in = 0;
+
+			for ( size_t blk = 0; blk < num_blocks; ++blk )
+				{
+				uint64_t eq = eq_row[blk];
+				uint64_t pv_b = pv[blk];
+				uint64_t mv_b = mv[blk];
+
+				uint64_t xv = eq | mv_b;
+				uint64_t eq_mh = eq | mh_in;
+				uint64_t xh = (((eq_mh & pv_b) + pv_b) ^ pv_b) | eq_mh;
+				uint64_t ph = mv_b | ~(xh | pv_b);
+				uint64_t mh = pv_b & xh;
+
+				if ( blk + 1 == num_blocks )
+					{
+					if ( ph & last_mask )
+						++score;
+					else if ( mh & last_mask )
+						--score;
+					}
+
+				uint64_t ph_out = ph >> 63;
+				uint64_t mh_out = mh >> 63;
+
+				ph = (ph << 1) | ph_in;
+				mh = (mh << 1) | mh_in;
+				pv[blk] = mh | ~(xv | ph);
+				mv[blk] = ph & xv;
+
+				ph_in = ph_out;
+				mh_in = mh_out;
+				}
+			}
+
+		return score;
+		}
+
+	return levenshtein_single_row(b1, n, b2, m);
 	%}
 
 ## Concatenates all arguments into a single string. The function takes a
