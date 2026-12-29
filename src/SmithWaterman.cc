@@ -10,6 +10,8 @@
 #include "zeek/Var.h"
 #include "zeek/util.h"
 
+#include "zeek/3rdparty/doctest.h"
+
 namespace zeek::detail {
 
 Substring::Substring(const Substring& bst) : String(bst), _num(), _new(bst._new) {
@@ -88,8 +90,14 @@ VectorVal* Substring::VecToPolicy(Vec* vec) {
 Substring::Vec* Substring::VecFromPolicy(VectorVal* vec) {
     Vec* result = new Vec();
 
+    if ( ! vec )
+        return result;
+
     for ( unsigned int i = 0; i < vec->Size(); ++i ) {
-        auto v = vec->RecordValAt(i);
+        if ( ! vec->Has(i) )
+            continue;
+
+        const RecordVal* v = vec->RecordValAt(i);
         if ( ! v )
             continue;
 
@@ -97,11 +105,17 @@ Substring::Vec* Substring::VecFromPolicy(VectorVal* vec) {
         auto* substr = new Substring(*str);
 
         const VectorVal* aligns = v->GetFieldAs<VectorVal>(1);
-        for ( unsigned int j = 1; j <= aligns->Size(); ++j ) {
-            const RecordVal* align = aligns->AsVectorVal()->RecordValAt(j);
-            const String* str = align->GetFieldAs<StringVal>(0);
+        for ( unsigned int j = 0; j < aligns->Size(); ++j ) {
+            if ( ! aligns->Has(j) )
+                continue;
+
+            const RecordVal* align = aligns->RecordValAt(j);
+            if ( ! align )
+                continue;
+
+            const String* align_str = align->GetFieldAs<StringVal>(0);
             int index = align->GetFieldAs<CountVal>(1);
-            substr->AddAlignment(str, index);
+            substr->AddAlignment(align_str, index);
         }
 
         bool new_alignment = v->GetFieldAs<BoolVal>(2);
@@ -497,3 +511,95 @@ Substring::Vec* smith_waterman(const String* s1, const String* s2, SWParams& par
 }
 
 } // namespace zeek::detail
+
+TEST_SUITE_BEGIN("SmithWaterman");
+
+TEST_CASE("VecToPolicy and VecFromPolicy roundtrip") {
+    using zeek::String;
+    using zeek::VectorValPtr;
+    using zeek::detail::Substring;
+    using zeek::detail::SWParams;
+
+    String s1("abcAAAefghij");
+    String s2("lmnopAAAqrst");
+    SWParams params(2, zeek::detail::SW_SINGLE);
+
+    auto* subseq = zeek::detail::smith_waterman(&s1, &s2, params);
+    REQUIRE(subseq != nullptr);
+    REQUIRE(subseq->size() == 1);
+
+    VectorValPtr policy{zeek::AdoptRef{}, Substring::VecToPolicy(subseq)};
+    REQUIRE(policy != nullptr);
+    REQUIRE(policy->Size() == 1);
+
+    auto* roundtrip = Substring::VecFromPolicy(policy.get());
+    REQUIRE(roundtrip != nullptr);
+    REQUIRE(roundtrip->size() == 1);
+
+    Substring* orig = (*subseq)[0];
+    Substring* copy = (*roundtrip)[0];
+    CHECK(*copy == *orig);
+    CHECK(copy->IsNewAlignment() == orig->IsNewAlignment());
+    REQUIRE(copy->GetNumAlignments() == orig->GetNumAlignments());
+    REQUIRE(copy->GetNumAlignments() == 2);
+
+    for ( unsigned int j = 0; j < orig->GetNumAlignments(); ++j ) {
+        CHECK(copy->GetAlignments()[j].index == orig->GetAlignments()[j].index);
+        CHECK(*copy->GetAlignments()[j].string == *orig->GetAlignments()[j].string);
+    }
+
+    zeek::util::delete_each(roundtrip);
+    delete roundtrip;
+    zeek::util::delete_each(subseq);
+    delete subseq;
+}
+
+TEST_CASE("VecFromPolicy handles null and vector holes") {
+    using zeek::RecordType;
+    using zeek::RecordVal;
+    using zeek::String;
+    using zeek::VectorType;
+    using zeek::VectorVal;
+    using zeek::detail::Substring;
+
+    auto* empty = Substring::VecFromPolicy(nullptr);
+    REQUIRE(empty != nullptr);
+    CHECK(empty->empty());
+    delete empty;
+
+    auto sw_substring_type = zeek::id::find_type<RecordType>("sw_substring");
+    auto sw_align_type = zeek::id::find_type<RecordType>("sw_align");
+    auto sw_align_vec_type = zeek::id::find_type<VectorType>("sw_align_vec");
+    auto sw_substring_vec_type = zeek::id::find_type<VectorType>("sw_substring_vec");
+
+    auto align_val = zeek::make_intrusive<RecordVal>(sw_align_type);
+    align_val->Assign(0, new String("hello"));
+    align_val->Assign(1, 2U);
+
+    // Leave index 0 as a hole in aligns.
+    auto aligns = zeek::make_intrusive<VectorVal>(sw_align_vec_type);
+    aligns->Assign(1, std::move(align_val));
+
+    auto st_val = zeek::make_intrusive<RecordVal>(sw_substring_type);
+    st_val->Assign(0, new String("llo"));
+    st_val->Assign(1, std::move(aligns));
+    st_val->Assign(2, true);
+
+    // Leave index 0 as a hole in the outer vector.
+    auto vec = zeek::make_intrusive<VectorVal>(sw_substring_vec_type);
+    vec->Assign(1, std::move(st_val));
+
+    auto* out = Substring::VecFromPolicy(vec.get());
+    REQUIRE(out != nullptr);
+    REQUIRE(out->size() == 1);
+    CHECK(*(*out)[0] == "llo");
+    CHECK((*out)[0]->IsNewAlignment());
+    REQUIRE((*out)[0]->GetNumAlignments() == 1);
+    CHECK((*out)[0]->GetAlignments()[0].index == 2);
+    CHECK(*(*out)[0]->GetAlignments()[0].string == "hello");
+
+    zeek::util::delete_each(out);
+    delete out;
+}
+
+TEST_SUITE_END();

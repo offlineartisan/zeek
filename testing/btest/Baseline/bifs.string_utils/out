@@ -34,6 +34,8 @@ String counting (input str 'aabbaa')
 count_substr aa: 2
 count_substr bb: 1
 count_substr cc: 0
+count_substr empty: 0
+count_substr empty in empty: 0
 
 Starts/endswith
 ---------------
@@ -68,6 +70,17 @@ find_str: -1
 find_str: -1
 find_str: 4
 find_str: 4
+find_str past end: -1
+find_str at end: 8
+find_str exact range: 5
+find_str longer than range: -1
+find_str single char 0..0: 0
+find_str past end 2..6: -1
+rfind_str bounded 2..6: 2
+find_str negative end -2: 6
+rfind_str negative end -5: 6
+find_str large start: -1
+find_str ci nul slice: 1
 
 string_cat
 -----------------------------------------------------

@@ -42,6 +42,8 @@ event zeek_init()
 	print fmt("count_substr aa: %d", count_substr(s2, "aa"));
 	print fmt("count_substr bb: %d", count_substr(s2, "bb"));
 	print fmt("count_substr cc: %d", count_substr(s2, "cc"));
+	print fmt("count_substr empty: %d", count_substr(s2, ""));
+	print fmt("count_substr empty in empty: %d", count_substr("", ""));
 	print "";
 
 	print "Starts/endswith";
@@ -80,6 +82,17 @@ event zeek_init()
 	print fmt("find_str: %d", rfind_str(s3, "abcd", 0, 2));
 	print fmt("find_str: %d", rfind_str(s3, "efg"));
 	print fmt("find_str: %d", rfind_str(s3, "efg", 2, 6));
+	print fmt("find_str past end: %d", find_str("0123456789", "9", 5, 8));
+	print fmt("find_str at end: %d", find_str("0123456789", "8", 5, 8));
+	print fmt("find_str exact range: %d", find_str("0123456789", "5678", 5, 8));
+	print fmt("find_str longer than range: %d", find_str("0123456789", "56789", 5, 8));
+	print fmt("find_str single char 0..0: %d", find_str("0123456789", "0", 0, 0));
+	print fmt("find_str past end 2..6: %d", find_str(s3, "h", 2, 6));
+	print fmt("rfind_str bounded 2..6: %d", rfind_str("xxabcabc", "abc", 2, 6));
+	print fmt("find_str negative end -2: %d", find_str(s3, "ghi", 0, -2));
+	print fmt("rfind_str negative end -5: %d", rfind_str(s3, "ghi", 0, -5));
+	print fmt("find_str large start: %d", find_str(s3, "a", 18446744073709551615));
+	print fmt("find_str ci nul slice: %d", find_str("a\x00B\x00c", "\x00b", 0, 3, F));
 	print "";
 
 	print fmt("string_cat");

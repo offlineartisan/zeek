@@ -1277,12 +1277,15 @@ function reverse%(str: string%) : string
 ## str: The string to search in.
 ## substr: The string to search for.
 ##
-## Returns: The number of times the substring occurred.
+## Returns: The number of times the substring occurred. Returns 0 if *sub* is empty.
 ##
 function count_substr%(str: string, sub: string%) : count
 	%{
 	auto s = str->ToStdStringView();
 	auto sub_s = sub->ToStdStringView();
+
+	if ( sub_s.empty() )
+		return 0;
 
 	size_t count = 0;
 	size_t pos = s.find(sub_s);
@@ -1297,36 +1300,39 @@ function count_substr%(str: string, sub: string%) : count
 
 %%{
 
-static int64_t do_find_str(zeek::StringVal* str, zeek::StringVal* sub, int64_t start, int64_t end, bool rfind, bool case_sensitive)
+static int64_t do_find_str(zeek::StringVal* str, zeek::StringVal* sub, zeek_uint_t start, zeek_int_t end, bool rfind, bool case_sensitive)
 	{
+	auto str_len = static_cast<zeek_uint_t>(str->Len());
+
 	// Don't bother if the start is after the end of the string.
-	if ( start > str->Len() )
+	if ( start > str_len )
 		return -1;
 
-	// Also don't bother (and return an error) if the end is before the start.
-	if ( (end != -1 ) && end < start )
+	// Also don't bother (and return an error) if a non-negative end is before the start.
+	if ( end >= 0 && static_cast<zeek_uint_t>(end) < start )
 		{
 		zeek::reporter->Error("find_str: end position must be greater than start position");
 		return -1;
 		}
 
-	int64_t end_pos = str->Len();
-	if ( end >= 0 && end < str->Len() )
-		end_pos = end;
+	size_t len = str_len - start;
+	if ( end >= 0 && static_cast<zeek_uint_t>(end) < str_len )
+		len = static_cast<zeek_uint_t>(end) - start + 1;
 
 	// One last sanity check, don't bother doing string operations at all if the range is shorter than
 	// the length of the search string.
-	if ( (end_pos - start + 1) < sub->Len() )
+	if ( len < static_cast<size_t>(sub->Len()) )
 		return -1;
 
-	string s = str->ToStdString().substr(start, end_pos);
+	string s = str->ToStdString().substr(start, len);
 	string sb = sub->ToStdString();
 	size_t pos = string::npos;
 
 	if ( ! case_sensitive )
 		{
-		std::ranges::transform(s, s.begin(), ::tolower);
-		std::ranges::transform(sb, sb.begin(), ::tolower);
+		auto to_lower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
+		std::ranges::transform(s, s.begin(), to_lower);
+		std::ranges::transform(sb, sb.begin(), to_lower);
 		}
 
 	if ( rfind )
@@ -1337,7 +1343,7 @@ static int64_t do_find_str(zeek::StringVal* str, zeek::StringVal* sub, int64_t s
 	if ( pos == string::npos )
 		return -1;
 
-	return pos + start;
+	return static_cast<int64_t>(pos + start);
 	}
 
 %%}
@@ -1350,9 +1356,9 @@ static int64_t do_find_str(zeek::StringVal* str, zeek::StringVal* sub, int64_t s
 ## str: The string to search in.
 ## substr: The string to search for.
 ## start: An optional position for the start of the substring.
-## end: An optional position for the end of the substring. A value less than
-##      zero (such as the default -1) means a search until the end of the
-##      string.
+## end: An optional inclusive position for the end of the substring. A value
+##      less than zero (such as the default -1) means a search until the end of
+##      the string.
 ## case_sensitive: Set to false to perform a case-insensitive search.
 ##                 (default: T). Note that case-insensitive searches use the
 ##                 ``tolower`` libc function, which is locale-sensitive.
@@ -1371,8 +1377,9 @@ function find_str%(str: string, sub: string, start: count &default=0, end: int &
 ## str: The string to search in.
 ## substr: The string to search for.
 ## start: An optional position for the start of the substring.
-## end: An optional position for the end of the substring. A value less than
-##      zero (such as the default -1) means a search from the end of the string.
+## end: An optional inclusive position for the end of the substring. A value
+##      less than zero (such as the default -1) means a search from the end of
+##      the string.
 ## case_sensitive: Set to false to perform a case-insensitive search.
 ##                 (default: T). Note that case-insensitive searches use the
 ##                 ``tolower`` libc function, which is locale-sensitive.
